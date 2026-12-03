@@ -25,7 +25,7 @@ load_dotenv()
 from database import engine, SessionLocal
 import models
 from auth import get_password_hash
-from routers import auth, users, clients, vehicles, orders, employees, analytics, services, service_categories, print_templates, shared, vehicle_history, roles, settings
+from routers import auth, users, clients, vehicles, orders, employees, analytics, services, service_categories, print_templates, shared, vehicle_history, roles, settings, appointments
 
 logging.basicConfig(
     level=logging.INFO,
@@ -234,6 +234,7 @@ app.include_router(shared.router,          prefix="/api/shared",          tags=[
 app.include_router(vehicle_history.router, prefix="/api/vehicle-history",  tags=["vehicle-history"])
 app.include_router(roles.router,           prefix="/api/roles",           tags=["roles"])
 app.include_router(settings.router,        prefix="/api/settings",        tags=["settings"])
+app.include_router(appointments.router,    prefix="/api/appointments",    tags=["appointments"])
 
 
 # ─── Static uploads (user uploaded images) ────────────────────────────────────

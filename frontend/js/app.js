@@ -151,6 +151,10 @@ const App = {
 
     // Route matching
     if (path === '/' || path === '/orders') return renderOrders();
+    if (path === '/appointments') {
+      if (Permissions.can(this.user?.role, 'nav.appointments')) return renderAppointments();
+      return renderOrders();
+    }
     if (path === '/clients') return renderClients();
     if (path.startsWith('/clients/')) {
       const id = parseInt(path.split('/')[2]);
@@ -327,6 +331,7 @@ const App = {
     // Permission-based nav visibility
     const navMap = {
       'nav-orders':          'nav.orders',
+      'nav-appointments':    'nav.appointments',
       'nav-clients':         'nav.clients',
       'nav-vehicle-history': 'nav.clients',
       'nav-employees':       'nav.employees',
