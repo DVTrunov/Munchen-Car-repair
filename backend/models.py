@@ -357,6 +357,8 @@ class Appointment(Base):
     # Местное время автосервиса (Астана) — как выбрано в календаре, без часовых поясов
     start_at = Column(DateTime, nullable=False, index=True)
     duration_min = Column(Integer, nullable=False, default=60)
+    # Конец записи. Для многодневной работы — дата и время окончания (может быть через несколько дней)
+    end_at = Column(DateTime, nullable=True, index=True)
 
     client_id = Column(Integer, ForeignKey("clients.id", ondelete="SET NULL"), nullable=True)
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="SET NULL"), nullable=True)

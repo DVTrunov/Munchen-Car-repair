@@ -15,6 +15,7 @@ from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -67,6 +68,7 @@ class ScheduleSettings(BaseModel):
 class AppointmentIn(BaseModel):
     start_at: datetime
     duration_min: int = Field(60, ge=15, le=24 * 60)
+    end_at: Optional[datetime] = None  # окончание многодневной работы; если нет — start_at + duration_min
     client_id: Optional[int] = None
     client_name: Optional[str] = None   # для нового клиента
     client_phone: Optional[str] = None  # для нового клиента
@@ -81,6 +83,10 @@ class AppointmentIn(BaseModel):
 
 class AppointmentStatusIn(BaseModel):
     status: Status
+
+
+class AppointmentShiftIn(BaseModel):
+    action: Literal["extend", "move"]  # продлить на рабочий день / перенести на следующий рабочий день
 
 
 class _Short(BaseModel):
@@ -123,6 +129,7 @@ class AppointmentOut(BaseModel):
     id: int
     start_at: datetime
     duration_min: int
+    end_at: Optional[datetime] = None
     client_id: Optional[int] = None
     vehicle_id: Optional[int] = None
     car_text: Optional[str] = None
@@ -183,25 +190,36 @@ def _resolve_client(db: Session, data: AppointmentIn) -> Optional[int]:
     return client.id
 
 
+def appt_end(a: models.Appointment) -> datetime:
+    return a.end_at or a.start_at + timedelta(minutes=a.duration_min)
+
+
+def _next_working_day(d: date, days: List[int]) -> date:
+    for _ in range(7):
+        d += timedelta(days=1)
+        if d.isoweekday() in days:
+            return d
+    return d
+
+
 def _check_conflict(db: Session, appt_id: Optional[int], employee_id: Optional[int],
-                    start: datetime, duration: int) -> None:
+                    start: datetime, end: datetime) -> None:
     if not employee_id:
         return
-    end = start + timedelta(minutes=duration)
     q = db.query(models.Appointment).filter(
         models.Appointment.employee_id == employee_id,
         models.Appointment.status.notin_(FREE_STATUSES),
         models.Appointment.start_at < end,
-        models.Appointment.start_at >= start - timedelta(days=1),
+        models.Appointment.start_at >= start - timedelta(days=90),
     )
     if appt_id:
         q = q.filter(models.Appointment.id != appt_id)
     for other in q.all():
-        if other.start_at + timedelta(minutes=other.duration_min) > start:
+        if appt_end(other) > start:
             who = other.client.full_name if other.client else "другой клиент"
             raise HTTPException(
                 status_code=409,
-                detail=f"У мастера в это время уже есть запись: {other.start_at:%H:%M}, {who}",
+                detail=f"У мастера в это время уже есть запись: {other.start_at:%d.%m %H:%M}, {who}",
             )
 
 
@@ -220,10 +238,18 @@ def _apply(db: Session, appt: models.Appointment, data: AppointmentIn, force: bo
             raise HTTPException(status_code=422, detail="Заказ-наряд не найден")
         appt.order_id = order.id
     start = data.start_at.replace(tzinfo=None, second=0, microsecond=0)
+    end = start + timedelta(minutes=data.duration_min)
+    if data.end_at:
+        end = data.end_at.replace(tzinfo=None, second=0, microsecond=0)
+        if end <= start:
+            raise HTTPException(status_code=422, detail="Окончание должно быть позже начала")
+        if end - start > timedelta(days=60):
+            raise HTTPException(status_code=422, detail="Слишком долгая запись (больше 60 дней)")
     if not force and data.status not in FREE_STATUSES:
-        _check_conflict(db, appt.id, data.employee_id, start, data.duration_min)
+        _check_conflict(db, appt.id, data.employee_id, start, end)
 
     appt.start_at = start
+    appt.end_at = end
     appt.duration_min = data.duration_min
     appt.client_id = client_id
     appt.vehicle_id = vehicle_id
@@ -336,9 +362,14 @@ def list_appointments(
 ):
     if (date_to - date_from).days > 62:
         raise HTTPException(status_code=422, detail="Слишком большой период")
+    range_start = datetime.combine(date_from, time.min)
+    # Записи, которые пересекают период: начались до его конца и закончились после начала
     q = db.query(models.Appointment).filter(
-        models.Appointment.start_at >= datetime.combine(date_from, time.min),
         models.Appointment.start_at <= datetime.combine(date_to, time.max),
+        or_(
+            models.Appointment.end_at > range_start,
+            and_(models.Appointment.end_at.is_(None), models.Appointment.start_at >= range_start),
+        ),
     )
     if access.is_scoped:
         q = q.filter(models.Appointment.employee_id == access.employee_id)
@@ -384,6 +415,36 @@ def update_appointment(
     access.require_full_access()
     appt = _get(db, appointment_id, access)
     _apply(db, appt, data, force)
+    db.commit()
+    db.refresh(appt)
+    return appt
+
+
+@router.post("/{appointment_id}/shift", response_model=AppointmentOut)
+def shift_appointment(
+    appointment_id: int,
+    data: AppointmentShiftIn,
+    db: Session = Depends(get_db),
+    access: OrderAccess = Depends(get_order_access),
+):
+    """Работа затянулась: продлить до конца следующего рабочего дня
+    или перенести всю запись на следующий рабочий день."""
+    access.require_full_access()
+    appt = _get(db, appointment_id, access)
+    schedule = load_schedule(db)
+    end = appt_end(appt)
+    if data.action == "extend":
+        day_end = datetime.strptime(schedule["end"], "%H:%M").time()
+        appt.end_at = datetime.combine(_next_working_day(end.date(), schedule["days"]), day_end)
+    else:
+        # Начало и окончание сдвигаются на один рабочий день (выходные пропускаются)
+        length = end - appt.start_at
+        same_day = end.date() == appt.start_at.date()
+        appt.start_at = datetime.combine(_next_working_day(appt.start_at.date(), schedule["days"]), appt.start_at.time())
+        if same_day:
+            appt.end_at = appt.start_at + length
+        else:
+            appt.end_at = datetime.combine(_next_working_day(end.date(), schedule["days"]), end.time())
     db.commit()
     db.refresh(appt)
     return appt
