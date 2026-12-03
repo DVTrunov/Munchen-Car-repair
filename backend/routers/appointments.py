@@ -76,6 +76,7 @@ class AppointmentIn(BaseModel):
     work: Optional[str] = None
     comment: Optional[str] = None
     status: Status = "booked"
+    order_id: Optional[int] = None  # запись для уже открытого заказ-наряда
 
 
 class AppointmentStatusIn(BaseModel):
@@ -101,6 +102,20 @@ class VehicleRef(_Short):
 
 class EmployeeRef(_Short):
     full_name: str
+
+
+class InServiceOrder(BaseModel):
+    """Заказ-наряд в работе — для панели «Сейчас в сервисе» над календарём."""
+    id: int
+    status: str
+    created_at: datetime
+    complaint: Optional[str] = None
+    client: Optional[ClientRef] = None
+    vehicle: Optional[VehicleRef] = None
+    mechanics: List[EmployeeRef] = []
+    appointment_id: Optional[int] = None
+    appointment_start: Optional[datetime] = None
+    appointment_employee_id: Optional[int] = None
 
 
 class AppointmentOut(BaseModel):
@@ -199,6 +214,11 @@ def _apply(db: Session, appt: models.Appointment, data: AppointmentIn, force: bo
         vehicle = db.get(models.Vehicle, vehicle_id)
         if not vehicle or vehicle.client_id != client_id:
             raise HTTPException(status_code=422, detail="Автомобиль не принадлежит клиенту")
+    if data.order_id is not None:
+        order = db.get(models.Order, data.order_id)
+        if not order:
+            raise HTTPException(status_code=422, detail="Заказ-наряд не найден")
+        appt.order_id = order.id
     start = data.start_at.replace(tzinfo=None, second=0, microsecond=0)
     if not force and data.status not in FREE_STATUSES:
         _check_conflict(db, appt.id, data.employee_id, start, data.duration_min)
@@ -237,6 +257,71 @@ def update_schedule(
         db.add(models.AppSetting(key=SCHEDULE_KEY, value=value))
     db.commit()
     return data
+
+
+# ─── Связь с заказ-нарядами ──────────────────────────────────────────────────
+
+IN_SERVICE_STATUSES = (models.OrderStatus.new, models.OrderStatus.in_progress)
+
+
+@router.get("/in-service", response_model=List[InServiceOrder])
+def orders_in_service(
+    db: Session = Depends(get_db),
+    access: OrderAccess = Depends(get_order_access),
+):
+    """Заказ-наряды «Новый» и «В работе» и их последняя запись в календаре."""
+    orders = (
+        db.query(models.Order)
+        .filter(models.Order.status.in_(IN_SERVICE_STATUSES))
+        .order_by(models.Order.created_at)
+        .all()
+    )
+    ids = [o.id for o in orders]
+    latest = {}
+    if ids:
+        for a in (
+            db.query(models.Appointment)
+            .filter(models.Appointment.order_id.in_(ids),
+                    models.Appointment.status.notin_(("cancelled",)))
+            .order_by(models.Appointment.start_at)
+            .all()
+        ):
+            latest[a.order_id] = a  # по возрастанию — останется самая поздняя
+    result = []
+    for o in orders:
+        if not access.can_see_order(o):
+            continue
+        mechanics = {}
+        for item in access.visible_items(o):
+            if item.employee and item.is_approved:
+                mechanics[item.employee.id] = item.employee
+        appt = latest.get(o.id)
+        result.append(InServiceOrder(
+            id=o.id,
+            status=o.status.value if hasattr(o.status, "value") else str(o.status),
+            created_at=o.created_at,
+            complaint=o.complaint,
+            client=ClientRef.model_validate(o.client) if o.client else None,
+            vehicle=VehicleRef.model_validate(o.vehicle) if o.vehicle else None,
+            mechanics=[EmployeeRef.model_validate(e) for e in mechanics.values()],
+            appointment_id=appt.id if appt else None,
+            appointment_start=appt.start_at if appt else None,
+            appointment_employee_id=appt.employee_id if appt else None,
+        ))
+    return result
+
+
+@router.get("/by-order/{order_id}", response_model=List[AppointmentOut])
+def appointments_by_order(
+    order_id: int,
+    db: Session = Depends(get_db),
+    access: OrderAccess = Depends(get_order_access),
+):
+    """Записи, связанные с заказ-нарядом (для страницы наряда)."""
+    q = db.query(models.Appointment).filter(models.Appointment.order_id == order_id)
+    if access.is_scoped:
+        q = q.filter(models.Appointment.employee_id == access.employee_id)
+    return q.order_by(models.Appointment.start_at).all()
 
 
 # ─── Appointments ────────────────────────────────────────────────────────────

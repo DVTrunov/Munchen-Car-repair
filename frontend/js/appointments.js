@@ -93,6 +93,7 @@ async function renderAppointments() {
           </div>
         </div>
       </div>
+      <div id="appt-inservice"></div>
       <div id="appt-calendar">${App.spinner()}</div>
       <div class="appt-legend">
         ${APPT_STATUSES.map(s => `<span class="appt-legend-item"><span class="appt-dot appt-st-${s.value}"></span>${s.label}</span>`).join('')}
@@ -115,6 +116,10 @@ async function renderAppointments() {
   masterSel.innerHTML = `<option value="">Все мастера</option>` +
     Appt.employees.map(e => `<option value="${e.id}" ${String(e.id) === Appt.master ? 'selected' : ''}>${App.escHtml(e.full_name)}</option>`).join('');
   await apptReload();
+  const planOrder = Number(params.get('order'));
+  if (planOrder && !scoped) apptPlanOrder(planOrder);
+  const openId = Number(params.get('open'));
+  if (openId) openAppointmentCard(openId);
 }
 
 function apptSetView(view) {
@@ -166,6 +171,7 @@ async function apptReload() {
     return;
   }
   wrap.innerHTML = _apptGridHtml(from);
+  _apptLoadInService();
   // Прокрутить к текущему времени, если смотрим сегодня
   const now = wrap.querySelector('.appt-now');
   if (now) wrap.querySelector('.appt-scroll').scrollTop = Math.max(0, now.offsetTop - 120);
@@ -413,6 +419,9 @@ async function openAppointmentModal(id = null, preset = {}) {
   const time = a ? a.start_at.slice(11, 16) : (preset.time || s.start);
   const employeeId = a ? a.employee_id : preset.employee_id;
   const duration = a ? a.duration_min : 60;
+  // Данные для заполнения: сама запись или заказ-наряд, для которого ставим запись
+  const src = a || preset.source || null;
+  const orderId = a?.order_id || preset.source?.order_id || null;
 
   // Варианты времени по шагу сетки (весь день, чтобы можно было записать и вне часов)
   const times = [];
@@ -426,6 +435,8 @@ async function openAppointmentModal(id = null, preset = {}) {
     submitLabel: a ? 'Сохранить' : 'Записать',
     body: `
       <form id="appt-form" onsubmit="event.preventDefault()">
+        <input type="hidden" name="order_id" value="${orderId || ''}" />
+        ${orderId ? `<div class="appt-order-note">📄 Запись для заказ-наряда <a href="#/orders/${orderId}">№${orderId}</a></div>` : ''}
         <div class="form-row appt-form-row3">
           <div class="form-group">
             <label>Дата <span class="required">*</span></label>
@@ -452,17 +463,17 @@ async function openAppointmentModal(id = null, preset = {}) {
           </select>
         </div>
 
-        <input type="hidden" name="client_id" id="appt-client-id" value="${a?.client_id || ''}" />
+        <input type="hidden" name="client_id" id="appt-client-id" value="${src?.client_id || ''}" />
         <div class="form-row">
           <div class="form-group">
             <label>Телефон клиента</label>
             <input name="client_phone" id="appt-client-phone" class="form-control" placeholder="+7 (___) ___-__-__"
-              inputmode="numeric" autocomplete="off" value="${App.escHtml(a?.client?.phone || '')}" />
+              inputmode="numeric" autocomplete="off" value="${App.escHtml(src?.client?.phone || '')}" />
           </div>
           <div class="form-group">
             <label>Имя клиента</label>
             <input name="client_name" id="appt-client-name" class="form-control" placeholder="Начните вводить имя или телефон"
-              autocomplete="off" value="${App.escHtml(a?.client?.full_name || '')}" />
+              autocomplete="off" value="${App.escHtml(src?.client?.full_name || '')}" />
           </div>
         </div>
         <div id="appt-client-found" class="appt-client-found"></div>
@@ -481,7 +492,7 @@ async function openAppointmentModal(id = null, preset = {}) {
         </div>
         <div class="form-group">
           <label>Что сделать</label>
-          <textarea name="work" class="form-control" rows="2" placeholder="ТО, замена масла; стук в подвеске…">${App.escHtml(a?.work || '')}</textarea>
+          <textarea name="work" class="form-control" rows="2" placeholder="ТО, замена масла; стук в подвеске…">${App.escHtml(src?.work || '')}</textarea>
         </div>
         <div class="form-group">
           <label>Комментарий</label>
@@ -511,9 +522,9 @@ async function openAppointmentModal(id = null, preset = {}) {
   phoneInput.addEventListener('input', onType);
   document.getElementById('appt-client-name').addEventListener('input', onType);
 
-  if (a?.client_id) {
-    await _apptLoadVehicles(a.client_id, a.vehicle_id);
-    _apptShowFound(a.client);
+  if (src?.client_id) {
+    await _apptLoadVehicles(src.client_id, src.vehicle_id);
+    _apptShowFound(src.client);
   } else {
     await _apptLoadVehicles(null, null);
   }
@@ -609,13 +620,16 @@ async function saveAppointment(id, force = false) {
     car_text: f.vehicle_id ? null : f.car_text,
     work: f.work,
     comment: f.comment,
+    order_id: f.order_id ? Number(f.order_id) : null,
   };
   if (id) body.status = f.status || 'booked';
+  // Машина по наряду уже в сервисе — запись сразу «Приехал»
+  else if (body.order_id) body.status = 'arrived';
   const path = (id ? `/appointments/${id}` : '/appointments/') + (force ? '?force=true' : '');
   try {
     const saved = await App.api(path, { method: id ? 'PUT' : 'POST', body });
     App.closeModal();
-    App.toast(id ? 'Запись сохранена' : 'Клиент записан');
+    App.toast(id ? 'Запись сохранена' : (body.order_id ? 'Заказ-наряд поставлен в календарь' : 'Клиент записан'));
     // Показать день, на который записали
     if (_apptDayOf(saved) !== Appt.date && Appt.view === 'day') Appt.date = _apptDayOf(saved);
     apptReload();
@@ -695,5 +709,118 @@ async function saveScheduleSettings() {
     App.toast('Настройки календаря сохранены');
   } catch (err) {
     App.toast(err.message, 'error');
+  }
+}
+
+// ─── Связь с заказ-нарядами ──────────────────────────────────────────────────
+
+const ORDER_STATUS_SHORT = { new: 'Новый', in_progress: 'В работе' };
+
+/** Панель «Сейчас в сервисе»: открытые заказ-наряды и есть ли у них место в календаре */
+async function _apptLoadInService() {
+  const box = document.getElementById('appt-inservice');
+  if (!box) return;
+  let orders;
+  try {
+    orders = await App.api('/appointments/in-service') || [];
+  } catch {
+    box.innerHTML = '';
+    return;
+  }
+  Appt.inService = orders;
+  if (!orders.length) { box.innerHTML = ''; return; }
+  const scoped = Permissions.isOrderScoped();
+  const unplanned = orders.filter(o => !o.appointment_id).length;
+  let collapsed = false;
+  try { collapsed = localStorage.getItem('appt_inservice_collapsed') === '1'; } catch {}
+  box.innerHTML = `
+    <div class="appt-inservice ${collapsed ? 'collapsed' : ''}">
+      <div class="appt-inservice-head" onclick="_apptToggleInService()">
+        <span>🚗 Сейчас в сервисе: <strong>${orders.length}</strong>
+          ${unplanned && !scoped ? `<span class="appt-inservice-hint">· не в календаре: ${unplanned}</span>` : ''}</span>
+        <span class="appt-inservice-arrow">▾</span>
+      </div>
+      <div class="appt-inservice-list">
+        ${orders.map(o => `
+          <div class="appt-inservice-card ${o.appointment_id ? '' : 'appt-unplanned'}">
+            <div class="appt-inservice-top">
+              <a href="#/orders/${o.id}">№${o.id}</a>
+              <span class="badge badge-${o.status}">${ORDER_STATUS_SHORT[o.status] || o.status}</span>
+            </div>
+            <div class="appt-inservice-car">${App.escHtml(o.vehicle ? App.vehicleLabel(o.vehicle) : 'Авто не указано')}</div>
+            <div class="appt-inservice-meta">${App.escHtml(o.client?.full_name || 'Клиент не указан')}</div>
+            ${o.mechanics.length ? `<div class="appt-inservice-meta">🔧 ${o.mechanics.map(e => App.escHtml(e.full_name)).join(', ')}</div>` : ''}
+            ${o.appointment_id
+              ? `<button class="btn btn-ghost btn-sm" onclick="apptGoTo('${o.appointment_start.slice(0, 10)}', ${o.appointment_id})">📅 ${_apptDateLabel(o.appointment_start.slice(0, 10), { day: 'numeric', month: 'short' })}, ${o.appointment_start.slice(11, 16)}</button>`
+              : (scoped ? '' : `<button class="btn btn-secondary btn-sm" onclick="apptPlanOrder(${o.id})">📅 В календарь</button>`)}
+          </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+function _apptToggleInService() {
+  const el = document.querySelector('.appt-inservice');
+  if (!el) return;
+  el.classList.toggle('collapsed');
+  try { localStorage.setItem('appt_inservice_collapsed', el.classList.contains('collapsed') ? '1' : '0'); } catch {}
+}
+
+/** Перейти к дню записи и открыть её */
+async function apptGoTo(day, appointmentId) {
+  Appt.view = 'day';
+  Appt.date = day;
+  document.querySelectorAll('.appt-view-tabs .card-tab').forEach((el, i) => el.classList.toggle('active', i === 0));
+  document.getElementById('appt-master')?.classList.add('hidden');
+  await apptReload();
+  if (appointmentId) openAppointmentCard(appointmentId);
+}
+
+/** Поставить открытый заказ-наряд в календарь: форма записи с данными наряда */
+async function apptPlanOrder(orderId) {
+  let order;
+  try {
+    order = await App.api(`/orders/${orderId}`);
+  } catch (err) {
+    return App.toast(err.message, 'error');
+  }
+  if (!order) return;
+  // Мастер — первый исполнитель работ в наряде
+  const item = (order.items || []).find(i => i.employee_id && i.approval === 'approved');
+  // Время — ближайший шаг сетки от текущего, если смотрим сегодня
+  const step = Appt.schedule.step;
+  const now = new Date();
+  let time = Appt.schedule.start;
+  if (Appt.date === _apptIso(now)) {
+    const m = Math.ceil((now.getHours() * 60 + now.getMinutes()) / step) * step;
+    if (m < 24 * 60) time = _apptHHMM(Math.max(m, _apptMin(Appt.schedule.start)));
+  }
+  openAppointmentModal(null, {
+    date: Appt.date,
+    time,
+    employee_id: item?.employee_id ?? null,
+    source: {
+      order_id: order.id,
+      client_id: order.client_id,
+      client: order.client,
+      vehicle_id: order.vehicle_id,
+      work: order.complaint || '',
+    },
+  });
+}
+
+/** Страница заказ-наряда: ссылка на его запись в календаре или кнопка «В календарь» */
+async function loadOrderAppointmentLink(order) {
+  const slot = document.getElementById('order-appt-slot');
+  if (!slot) return;
+  let list = [];
+  try { list = await App.api(`/appointments/by-order/${order.id}`) || []; } catch { return; }
+  const active = list.filter(a => a.status !== 'cancelled');
+  const last = active[active.length - 1];
+  if (last) {
+    const day = last.start_at.slice(0, 10);
+    slot.innerHTML = `<a class="btn btn-sm btn-secondary" href="#/appointments?date=${day}&open=${last.id}" title="Запись в календаре">
+      📅 ${_apptDateLabel(day, { day: 'numeric', month: 'short' })}, ${last.start_at.slice(11, 16)}${last.employee ? ' · ' + App.escHtml(last.employee.full_name) : ''}</a>`;
+  } else if (!Permissions.isOrderScoped() && ['new', 'in_progress'].includes(order.status)) {
+    slot.innerHTML = `<a class="btn btn-sm btn-secondary" href="#/appointments?date=${_apptIso(new Date())}&order=${order.id}">📅 В календарь</a>`;
   }
 }

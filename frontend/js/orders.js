@@ -231,6 +231,7 @@ async function renderOrderDetail(id) {
     }
 
     _renderOrderDetailHtml(order, clients, clientVehicles, employees);
+    if (typeof loadOrderAppointmentLink === 'function') loadOrderAppointmentLink(order);
   } catch (err) {
     App.setContent(`<div class="page-body"><p class="text-danger">Ошибка: ${App.escHtml(err.message)}</p></div>`);
   }
@@ -272,6 +273,7 @@ function _renderOrderDetailHtml(order, clients, vehicles, employees) {
         <p class="page-subtitle">Создан ${App.formatDate(order.created_at)}</p>
       </div>
       <div class="flex gap-2 order-header-actions">
+        ${Permissions.can(App.user?.role, 'nav.appointments') ? '<span id="order-appt-slot"></span>' : ''}
         ${Permissions.can(App.user?.role, 'order.comments') ? `
         <button class="btn btn-sm btn-secondary" id="btn-comments" onclick="openCommentsDrawer(${order.id})">
           💬 Комментарии${(order.comments && order.comments.length > 0) ? ` <span style="background:var(--accent);color:#000;border-radius:10px;padding:1px 7px;font-size:11px;margin-left:4px">${order.comments.length}</span>` : ''}
