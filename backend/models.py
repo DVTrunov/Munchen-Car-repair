@@ -334,3 +334,44 @@ class AppSetting(Base):
 
     key = Column(String(100), primary_key=True)
     value = Column(Text, nullable=False, default="{}")  # JSON-строка
+
+
+# ─── Appointments (Календарь записей) ────────────────────────────────────────
+
+# Статусы записи
+APPOINTMENT_STATUSES = (
+    "booked",     # записан
+    "confirmed",  # подтвердил (перезвонили накануне)
+    "arrived",    # приехал — по записи создан заказ-наряд
+    "no_show",    # не приехал
+    "cancelled",  # отменена
+)
+# Откуда пришла запись: сотрудник записал сам или клиент через онлайн-запись (на будущее)
+APPOINTMENT_SOURCES = ("staff", "online")
+
+
+class Appointment(Base):
+    __tablename__ = "appointments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # Местное время автосервиса (Астана) — как выбрано в календаре, без часовых поясов
+    start_at = Column(DateTime, nullable=False, index=True)
+    duration_min = Column(Integer, nullable=False, default=60)
+
+    client_id = Column(Integer, ForeignKey("clients.id", ondelete="SET NULL"), nullable=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="SET NULL"), nullable=True)
+    car_text = Column(String(150), nullable=True)   # авто текстом, если его ещё нет в карточке клиента
+    employee_id = Column(Integer, ForeignKey("employees.id", ondelete="SET NULL"), nullable=True)  # мастер
+    work = Column(Text, nullable=True)              # что сделать / жалоба клиента
+    comment = Column(Text, nullable=True)
+    status = Column(String(20), nullable=False, default="booked")
+    source = Column(String(20), nullable=False, default="staff")
+    order_id = Column(Integer, ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)  # заказ-наряд по записи
+
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_by = Column(String(100), nullable=True)
+
+    client = relationship("Client")
+    vehicle = relationship("Vehicle")
+    employee = relationship("Employee")
+    order = relationship("Order")

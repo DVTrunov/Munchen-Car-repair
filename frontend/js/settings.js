@@ -9,6 +9,7 @@ const SETTINGS_TABS = [
   { id: 'roles',   label: '🔐 Роли и права',   render: () => renderRoles() },
   { id: 'users',   label: '👤 Пользователи',   render: () => renderUsers() },
   { id: 'print',   label: '🖨 Печатная форма', render: () => renderSettingsPrint() },
+  { id: 'schedule', label: '📅 Календарь записей', render: () => renderSettingsSchedule() },
 ];
 
 function _currentSettingsTab() {

@@ -19,6 +19,7 @@ const Permissions = (() => {
   const DEFAULTS = {
     owner: {
       'nav.orders':    true,
+      'nav.appointments': true,
       'nav.clients':   true,
       'nav.employees': true,
       'nav.services':  true,
@@ -36,6 +37,7 @@ const Permissions = (() => {
     },
     manager: {
       'nav.orders':    true,
+      'nav.appointments': true,
       'nav.clients':   true,
       'nav.employees': false,
       'nav.services':  true,
@@ -53,6 +55,7 @@ const Permissions = (() => {
     },
     mechanic: {
       'nav.orders':    true,
+      'nav.appointments': true,
       'nav.clients':   false,
       'nav.employees': false,
       'nav.services':  false,
@@ -93,6 +96,7 @@ const Permissions = (() => {
       group: 'Навигация (боковое меню)',
       features: [
         { key: 'nav.orders',    label: 'Заказ-наряды' },
+        { key: 'nav.appointments', label: 'Записи (календарь; механик видит только свои)' },
         { key: 'nav.clients',   label: 'Клиенты' },
         { key: 'nav.employees', label: 'Сотрудники' },
         { key: 'nav.services',  label: 'Услуги и Прайс' },
