@@ -106,6 +106,7 @@ def seed_database() -> None:
         ("order_parts", "item_id", "INTEGER REFERENCES order_items(id)"),
         ("order_parts", "approval", "VARCHAR(20) NOT NULL DEFAULT 'approved'"),
         ("orders", "complaint", "TEXT"),
+        ("appointments", "end_at", "DATETIME"),
     ):
         try:
             from sqlalchemy import inspect, text

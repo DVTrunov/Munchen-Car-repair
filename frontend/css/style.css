@@ -2258,6 +2258,9 @@ tbody tr:hover { background: rgba(255,255,255,0.02); }
   color: var(--text-primary);
   transition: filter var(--transition);
 }
+.appt-block.appt-multi {
+  background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(255, 255, 255, 0.035) 8px 16px);
+}
 .appt-block:hover { filter: brightness(1.2); z-index: 2; }
 .appt-block-time { font-weight: 600; color: var(--appt-c); font-size: 11px; }
 .appt-block-client { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

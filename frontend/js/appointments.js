@@ -38,6 +38,42 @@ function _apptWeekStart(iso) { return _apptAddDays(iso, 1 - _apptWeekday(iso)); 
 function _apptMin(hhmm) { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; }
 function _apptHHMM(min) { return `${_apptPad(Math.floor(min / 60))}:${_apptPad(min % 60)}`; }
 function _apptDayOf(a) { return a.start_at.slice(0, 10); }
+/** Окончание записи 'YYYY-MM-DDTHH:MM' (для старых записей — начало + длительность) */
+function _apptEnd(a) {
+  if (a.end_at) return a.end_at.slice(0, 16);
+  const d = _apptParse(_apptDayOf(a));
+  d.setMinutes(_apptStartMin(a) + a.duration_min);
+  return `${_apptIso(d)}T${_apptPad(d.getHours())}:${_apptPad(d.getMinutes())}`;
+}
+function _apptIsMulti(a) { return _apptEnd(a).slice(0, 10) > _apptDayOf(a); }
+function _apptDaysBetween(a, b) { return Math.round((_apptParse(b) - _apptParse(a)) / 86400000); }
+/** Кусок записи на конкретный день: минуты начала/конца в этом дне или null */
+function _apptSeg(a, day) {
+  const startDay = _apptDayOf(a), end = _apptEnd(a), endDay = end.slice(0, 10);
+  const endMin = _apptMin(end.slice(11, 16));
+  if (day < startDay || day > endDay || (day === endDay && day !== startDay && endMin === 0)) return null;
+  const s = Appt.schedule;
+  // Выходные внутри многодневной работы не показываем и не считаем
+  const counts = d => d === startDay || d === endDay || s.days.includes(_apptWeekday(d));
+  if (!counts(day)) return null;
+  let st = day === startDay ? _apptStartMin(a) : _apptMin(s.start);
+  let en = day === endDay ? endMin : (day === startDay ? Math.max(_apptMin(s.end), st + s.step) : _apptMin(s.end));
+  if (en <= st) en = st + s.step;
+  let total = 0, dayNo = 0;
+  for (let d = startDay; d <= endDay; d = _apptAddDays(d, 1)) {
+    if (!counts(d) || (d === endDay && d !== startDay && endMin === 0)) continue;
+    total++;
+    if (d <= day) dayNo++;
+  }
+  return { a, st, en, dayNo, total };
+}
+/** «3 дек, 10:00 — 5 дек, 19:00» или «10:00–12:00» */
+function _apptPeriod(a) {
+  const end = _apptEnd(a);
+  if (!_apptIsMulti(a)) return `${a.start_at.slice(11, 16)}–${end.slice(11, 16)}`;
+  const d = iso => _apptDateLabel(iso, { day: 'numeric', month: 'short' });
+  return `${d(_apptDayOf(a))}, ${a.start_at.slice(11, 16)} — ${d(end.slice(0, 10))}, ${end.slice(11, 16)}`;
+}
 function _apptStartMin(a) { return _apptMin(a.start_at.slice(11, 16)); }
 function _apptDurLabel(min) {
   const h = Math.floor(min / 60), m = min % 60;
@@ -186,7 +222,7 @@ function _apptColumns(from) {
     for (let i = 0; i < 7; i++) {
       const day = _apptAddDays(from, i);
       const working = Appt.schedule.days.includes(i + 1);
-      const dayItems = items.filter(a => _apptDayOf(a) === day);
+      const dayItems = items.filter(a => _apptSeg(a, day));
       if (!working && !dayItems.length) continue;
       cols.push({
         key: day, day, employeeId: Appt.master ? Number(Appt.master) : null,
@@ -220,11 +256,11 @@ function _apptGridHtml(from) {
   const cols = _apptColumns(from);
   const items = Appt.items;
   // Рабочие часы, расширенные на записи вне их
+  for (const col of cols) col.segs = col.items.map(a => _apptSeg(a, col.day)).filter(Boolean);
   let startMin = _apptMin(s.start), endMin = _apptMin(s.end);
-  for (const a of items) {
-    const st = _apptStartMin(a);
-    startMin = Math.min(startMin, Math.floor(st / step) * step);
-    endMin = Math.max(endMin, Math.min(24 * 60, Math.ceil((st + a.duration_min) / step) * step));
+  for (const col of cols) for (const g of col.segs) {
+    startMin = Math.min(startMin, Math.floor(g.st / step) * step);
+    endMin = Math.max(endMin, Math.min(24 * 60, Math.ceil(g.en / step) * step));
   }
   const slots = [];
   for (let m = startMin; m < endMin; m += step) slots.push(m);
@@ -247,16 +283,17 @@ function _apptGridHtml(from) {
   const timeCol = slots.map(m => `<div class="appt-time" style="height:${APPT_SLOT_PX}px">${m % 60 === 0 || step >= 60 ? _apptHHMM(m) : `<span class="appt-time-half">${_apptHHMM(m)}</span>`}</div>`).join('');
 
   const colHtml = cols.map(col => {
-    const lanes = _apptLanes(col.items);
-    const blocks = col.items.map(a => {
-      const top = (_apptStartMin(a) - startMin) * pxPerMin;
-      const h = Math.max(a.duration_min * pxPerMin - 2, 20);
+    const lanes = _apptLanes(col.segs);
+    const blocks = col.segs.map(g => {
+      const a = g.a;
+      const top = (g.st - startMin) * pxPerMin;
+      const h = Math.max((g.en - g.st) * pxPerMin - 2, 20);
       const lane = lanes.get(a.id);
       const width = 100 / lane.count;
       return `
-        <div class="appt-block appt-st-${a.status}" style="top:${top}px;height:${h}px;left:calc(${lane.index * width}% + 2px);width:calc(${width}% - 4px)"
+        <div class="appt-block appt-st-${a.status} ${g.total > 1 ? 'appt-multi' : ''}" style="top:${top}px;height:${h}px;left:calc(${lane.index * width}% + 2px);width:calc(${width}% - 4px)"
           onclick="event.stopPropagation(); openAppointmentCard(${a.id})" title="${App.escHtml(_apptTitle(a))}">
-          <div class="appt-block-time">${a.start_at.slice(11, 16)}–${_apptHHMM(_apptStartMin(a) + a.duration_min)}${a.order_id ? ' · 📄' : ''}</div>
+          <div class="appt-block-time">${g.total > 1 ? `День ${g.dayNo} из ${g.total} · ` : ''}${_apptHHMM(g.st)}–${_apptHHMM(g.en)}${a.order_id ? ' · 📄' : ''}</div>
           <div class="appt-block-client">${App.escHtml(a.client?.full_name || 'Без клиента')}</div>
           <div class="appt-block-meta">${App.escHtml(_apptCar(a))}</div>
           ${a.work ? `<div class="appt-block-meta">${App.escHtml(a.work)}</div>` : ''}
@@ -300,13 +337,13 @@ function _apptGridHtml(from) {
 }
 
 /** Раскладка пересекающихся записей в колонке по дорожкам (бок о бок) */
-function _apptLanes(items) {
-  const sorted = [...items].sort((a, b) => _apptStartMin(a) - _apptStartMin(b) || a.id - b.id);
+function _apptLanes(segs) {
+  const sorted = [...segs].sort((x, y) => x.st - y.st || x.a.id - y.a.id);
   const result = new Map();
   let group = [], laneEnds = [], groupEnd = -1;
   const flush = () => { group.forEach(id => { result.get(id).count = laneEnds.length; }); group = []; laneEnds = []; };
-  for (const a of sorted) {
-    const st = _apptStartMin(a), en = st + a.duration_min;
+  for (const g of sorted) {
+    const a = g.a, st = g.st, en = g.en;
     if (st >= groupEnd) { flush(); groupEnd = -1; }
     let lane = laneEnds.findIndex(e => e <= st);
     if (lane < 0) { lane = laneEnds.length; laneEnds.push(en); } else laneEnds[lane] = en;
@@ -325,7 +362,7 @@ function _apptCar(a) {
 
 function _apptTitle(a) {
   return [
-    `${a.start_at.slice(11, 16)}, ${_apptDurLabel(a.duration_min)}`,
+    _apptIsMulti(a) ? _apptPeriod(a) : `${_apptPeriod(a)}, ${_apptDurLabel(a.duration_min)}`,
     a.client ? `${a.client.full_name} ${a.client.phone}` : '',
     _apptCar(a), a.work, a.employee ? `Мастер: ${a.employee.full_name}` : '',
   ].filter(Boolean).join('\n');
@@ -350,7 +387,7 @@ function openAppointmentCard(id) {
     body: `
       <div class="appt-info">
         ${row('Статус', `<span class="appt-status-pill appt-st-${a.status}">${st.icon} ${st.label}</span>`)}
-        ${row('Время', `${a.start_at.slice(11, 16)}–${_apptHHMM(_apptStartMin(a) + a.duration_min)} (${_apptDurLabel(a.duration_min)})`)}
+        ${row(_apptIsMulti(a) ? 'Срок' : 'Время', _apptIsMulti(a) ? `${_apptPeriod(a)} (рабочих дней: ${_apptSeg(a, _apptDayOf(a))?.total || 1})` : `${_apptPeriod(a)} (${_apptDurLabel(a.duration_min)})`)}
         ${row('Клиент', a.client ? `<a href="#/clients/${a.client.id}">${App.escHtml(a.client.full_name)}</a>` : '—')}
         ${row('Телефон', phone ? `<a href="tel:${App.escHtml(phone)}">${App.escHtml(phone)}</a>
             · <a href="https://wa.me/${phone.replace(/\D/g, '')}" target="_blank" rel="noopener">WhatsApp</a>` : '')}
@@ -369,11 +406,28 @@ function openAppointmentCard(id) {
         <button class="btn btn-secondary" onclick="openAppointmentModal(${a.id})">✏️ Изменить</button>
       </div>
       <div class="appt-actions">
+        <button class="btn btn-secondary btn-sm" onclick="apptShiftAppointment(${a.id}, 'extend')" title="Работа затянулась — запись продлится до конца следующего рабочего дня">➕ Продлить на день</button>
+        <button class="btn btn-secondary btn-sm" onclick="apptShiftAppointment(${a.id}, 'move')" title="Перенести всю запись на следующий рабочий день">⏭ Перенести на след. день</button>
+      </div>
+      <div class="appt-actions">
         ${quick.map(s => `<button class="btn btn-ghost btn-sm" onclick="apptSetStatus(${a.id}, '${s.value}')">${s.icon} ${s.label}</button>`).join('')}
         <button class="btn btn-ghost btn-sm" style="color:var(--clr-danger)" onclick="apptDelete(${a.id})">🗑 Удалить</button>
       </div>`}
     `,
   });
+}
+
+async function apptShiftAppointment(id, action) {
+  try {
+    const a = await App.api(`/appointments/${id}/shift`, { method: 'POST', body: { action } });
+    App.closeModal();
+    App.toast(action === 'extend'
+      ? `Продлено до ${_apptPeriod(a).split(' — ').pop()}`
+      : `Перенесено на ${_apptDateLabel(_apptDayOf(a), { day: 'numeric', month: 'long' })}`);
+    apptReload();
+  } catch (err) {
+    App.toast(err.message, 'error');
+  }
 }
 
 async function apptSetStatus(id, status) {
@@ -419,6 +473,8 @@ async function openAppointmentModal(id = null, preset = {}) {
   const time = a ? a.start_at.slice(11, 16) : (preset.time || s.start);
   const employeeId = a ? a.employee_id : preset.employee_id;
   const duration = a ? a.duration_min : 60;
+  const multi = a ? _apptIsMulti(a) : false;
+  const endIso = a ? _apptEnd(a) : '';
   // Данные для заполнения: сама запись или заказ-наряд, для которого ставим запись
   const src = a || preset.source || null;
   const orderId = a?.order_id || preset.source?.order_id || null;
@@ -450,8 +506,21 @@ async function openAppointmentModal(id = null, preset = {}) {
           </div>
           <div class="form-group">
             <label>Длительность</label>
-            <select name="duration_min" class="form-control">
-              ${durations.map(d => `<option value="${d}" ${d === duration ? 'selected' : ''}>${_apptDurLabel(d)}</option>`).join('')}
+            <select name="duration_min" id="appt-duration" class="form-control" onchange="_apptToggleMulti()">
+              ${durations.map(d => `<option value="${d}" ${!multi && d === duration ? 'selected' : ''}>${_apptDurLabel(d)}</option>`).join('')}
+              <option value="multi" ${multi ? 'selected' : ''}>Несколько дней…</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row ${multi ? '' : 'hidden'}" id="appt-multi-row">
+          <div class="form-group">
+            <label>Окончание: дата</label>
+            <input type="date" name="end_date" class="form-control" value="${multi ? endIso.slice(0, 10) : ''}" />
+          </div>
+          <div class="form-group">
+            <label>Окончание: время</label>
+            <select name="end_time" class="form-control">
+              ${times.map(t => `<option value="${t}" ${t === (multi ? endIso.slice(11, 16) : s.end) ? 'selected' : ''}>${t}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -605,13 +674,39 @@ function _apptToggleCarText() {
   document.getElementById('appt-car-text-group').classList.toggle('hidden', !!sel.value);
 }
 
+function _apptToggleMulti() {
+  const isMulti = document.getElementById('appt-duration').value === 'multi';
+  document.getElementById('appt-multi-row').classList.toggle('hidden', !isMulti);
+  const endDate = document.querySelector('#appt-form [name=end_date]');
+  if (isMulti && !endDate.value) {
+    // По умолчанию — до конца следующего рабочего дня
+    let d = document.querySelector('#appt-form [name=date]').value || Appt.date;
+    for (let i = 0; i < 7; i++) { d = _apptAddDays(d, 1); if (Appt.schedule.days.includes(_apptWeekday(d))) break; }
+    endDate.value = d;
+  }
+}
+
 async function saveAppointment(id, force = false) {
   const f = App.formData('appt-form');
   if (!f.date || !f.time) return App.toast('Укажите дату и время', 'error');
+  const isMulti = f.duration_min === 'multi';
+  let endAt = null;
+  if (isMulti) {
+    if (!f.end_date || !f.end_time) return App.toast('Укажите дату и время окончания', 'error');
+    let endDate = f.end_date;
+    // Перенесли начало многодневной записи, а окончание не трогали — сдвигаем и его
+    const old = id ? Appt.items.find(x => x.id === id) : null;
+    if (old && _apptIsMulti(old) && endDate === _apptEnd(old).slice(0, 10) && f.date !== _apptDayOf(old)) {
+      endDate = _apptAddDays(endDate, _apptDaysBetween(_apptDayOf(old), f.date));
+    }
+    endAt = `${endDate}T${f.end_time}:00`;
+    if (endAt <= `${f.date}T${f.time}:00`) return App.toast('Окончание должно быть позже начала', 'error');
+  }
   const clientId = f.client_id ? Number(f.client_id) : null;
   const body = {
     start_at: `${f.date}T${f.time}:00`,
-    duration_min: Number(f.duration_min),
+    duration_min: isMulti ? 60 : Number(f.duration_min),
+    end_at: endAt,
     employee_id: f.employee_id ? Number(f.employee_id) : null,
     client_id: clientId,
     client_name: clientId ? null : f.client_name,
